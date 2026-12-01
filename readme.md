@@ -12,7 +12,7 @@ Concurrent Telnet-based configuration backup tool for Cisco 2960 (`c2960`), Cisc
   - `tftp`: instructs the switch to copy `running-config` to a TFTP server, optionally waits for the file on a local/mounted share (`--tftp-root`), moves it into a dated `<MMDDYYYY>` subfolder, and verifies file size.
 - **Credential fallback & caching**: tries configured credential IDs in order, remembers the last working credential ID per switch in `credential_cache.json` (IDs only, no passwords), and skips retries when all credentials are rejected to avoid account lockouts.
 - **Troubleshooting artifacts**: writes `backup.log`, `summary.csv`, and `failed_transcripts/<switch>.txt` (or `transcripts/` for all switches with `--transcripts`).
-- **Linux/systemd ready**: enforces `umask 0077` on POSIX, uses `flock` (`<output>/.switch_backup.lock`) to prevent overlapping runs, and includes a `systemd` service/timer installer.
+- **Cron & automation ready**: enforces `umask 0077` on POSIX, uses `flock` (`<output>/.switch_backup.lock`) to prevent overlapping runs, and includes a `cron` schedule file (`deploy/switch-backup.cron`).
 
 ## Requirements
 
@@ -162,50 +162,27 @@ If the TFTP server is on another machine and you use `--method tftp --tftp-root 
 3. Add a mount entry to `/etc/fstab`:
 
 ```fstab
-//<IP>/network_device/tftp  /mnt/tftp  cifs  username=xxx,password=xxx,uid=switchbackup,gid=switchbackup,dir_mode=0770,file_mode=0660,vers=3.0,_netdev,nofail  0 0
+//<IP>/network_device/tftp  /mnt/tftp  cifs  username=xxx,password=xxx,dir_mode=0770,file_mode=0660,vers=3.0,_netdev,nofail  0 0
 ```
 
-## Systemd Deployment (Linux)
-
-The `deploy/` directory provides an installer and unit files to run backups nightly at `02:00`:
-
-```bash
-sudo bash deploy/install.sh
-```
-
-This installs the script to `/opt/switch-backup`, creates the `switchbackup` system user, configures `/var/backups/switches` as the output directory, and installs `switch-backup.service` and `switch-backup.timer`. After editing `/opt/switch-backup/.env` and `/opt/switch-backup/inventory.csv`:
-
-```bash
-# Test one switch
-sudo -u switchbackup /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches --only MDF1
-
-# Enable nightly timer
-sudo systemctl enable --now switch-backup.timer
-
-# Run immediately / check logs
-sudo systemctl start switch-backup
-systemctl status switch-backup
-journalctl -u switch-backup
-```
+*(If running cron as a non-root user, add `uid=<user>,gid=<user>` to the options.)*
 
 ## Cron Scheduler (Linux)
 
-If you prefer `cron` over the `systemd` timer (for example, in minimal containers), install [deploy/switch-backup.cron](deploy/switch-backup.cron) to `/etc/cron.d/switch-backup` (runs nightly at `02:00` as `switchbackup`):
+Install [deploy/switch-backup.cron](deploy/switch-backup.cron) to `/etc/cron.d/switch-backup` (update the user and `/opt/sw_bckup_linux` path inside it to match your setup):
 
 ```bash
 sudo install -m 644 deploy/switch-backup.cron /etc/cron.d/switch-backup
 ```
 
-Edit `/etc/cron.d/switch-backup` if you want to switch from the `local` method to `tftp` (`-m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount`).
-
 Or add a user crontab entry directly (`crontab -e`):
 
 ```cron
 # Local method (nightly at 02:00)
-0 2 * * * cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches >> /var/backups/switches/cron.log 2>&1
+0 2 * * * cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py >> /opt/sw_bckup_linux/backups/cron.log 2>&1
 
 # TFTP method with mounted share (nightly at 02:00)
-# 0 2 * * * cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /var/backups/switches/cron.log 2>&1
+# 0 2 * * * cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /opt/sw_bckup_linux/backups/cron.log 2>&1
 ```
 
 Make sure all `CRED_<id>_PASSWORD` values are set in `.env`, as `cron` runs non-interactively.
