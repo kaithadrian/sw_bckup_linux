@@ -1,0 +1,10 @@
+# Nightly switch configuration backup (runs at 02:00 as user switchbackup)
+# Install: sudo install -m 644 deploy/switch-backup.cron /etc/cron.d/switch-backup
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+# Local method: configs are saved straight from the switches to /var/backups/switches
+0 2 * * * switchbackup cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches >> /var/backups/switches/cron.log 2>&1
+
+# TFTP method with Samba share mounted at /mnt/tftp (comment the line above and uncomment below):
+# 0 2 * * * switchbackup cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /var/backups/switches/cron.log 2>&1

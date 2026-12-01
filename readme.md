@@ -188,6 +188,28 @@ systemctl status switch-backup
 journalctl -u switch-backup
 ```
 
+## Cron Scheduler (Linux)
+
+If you prefer `cron` over the `systemd` timer (for example, in minimal containers), install [deploy/switch-backup.cron](deploy/switch-backup.cron) to `/etc/cron.d/switch-backup` (runs nightly at `02:00` as `switchbackup`):
+
+```bash
+sudo install -m 644 deploy/switch-backup.cron /etc/cron.d/switch-backup
+```
+
+Edit `/etc/cron.d/switch-backup` if you want to switch from the `local` method to `tftp` (`-m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount`).
+
+Or add a user crontab entry directly (`crontab -e`):
+
+```cron
+# Local method (nightly at 02:00)
+0 2 * * * cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches >> /var/backups/switches/cron.log 2>&1
+
+# TFTP method with mounted share (nightly at 02:00)
+# 0 2 * * * cd /opt/switch-backup && /opt/switch-backup/venv/bin/python /opt/switch-backup/switch_backup.py -o /var/backups/switches -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /var/backups/switches/cron.log 2>&1
+```
+
+Make sure all `CRED_<id>_PASSWORD` values are set in `.env`, as `cron` runs non-interactively.
+
 ## Scheduled Runs (Windows Task Scheduler)
 
 For non-interactive scheduled runs, ensure every `CRED_<id>_PASSWORD` is set in `.env` (otherwise the script exits because there is no terminal to prompt on).
