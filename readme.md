@@ -187,3 +187,23 @@ sudo systemctl start switch-backup
 systemctl status switch-backup
 journalctl -u switch-backup
 ```
+
+## Scheduled Runs (Windows Task Scheduler)
+
+For non-interactive scheduled runs, ensure every `CRED_<id>_PASSWORD` is set in `.env` (otherwise the script exits because there is no terminal to prompt on).
+
+Create a daily `02:00` task from **Command Prompt (Run as Administrator)**, replacing the path with your project folder:
+
+```cmd
+schtasks /Create /TN "SwitchBackup" /TR "cmd /c cd /d C:\path\to\sw_bckup_linux && venv\Scripts\python.exe switch_backup.py" /SC DAILY /ST 02:00 /RL HIGHEST /F
+```
+
+To test, inspect, or remove the scheduled task:
+
+```cmd
+schtasks /Run /TN "SwitchBackup"
+schtasks /Query /TN "SwitchBackup" /V /FO LIST
+schtasks /Delete /TN "SwitchBackup" /F
+```
+
+*(Note: on Windows, `single_instance` is a no-op because `fcntl` is POSIX-only, so keep Task Scheduler's **"Do not start a new instance"** setting enabled.)*
