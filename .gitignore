@@ -1,0 +1,7 @@
+.env
+backups/
+venv/
+__pycache__/
+*.py[cod]
+.switch_backup.lock
+credential_cache.json
