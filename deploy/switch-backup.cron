@@ -1,11 +1,13 @@
 # Nightly switch configuration backup (runs at 02:00)
-# Update the user (root) and paths below to match where you cloned this repo.
-# Install: sudo install -m 644 deploy/switch-backup.cron /etc/cron.d/switch-backup
+# Replace <USER> and /path/to/sw_bckup_linux with your Linux user and project directory.
+# Or install directly from the project directory with:
+#   sudo sed "s|/path/to/sw_bckup_linux|$PWD|g; s|<USER>|$USER|g" deploy/switch-backup.cron | sudo tee /etc/cron.d/switch-backup >/dev/null
+#   sudo chmod 644 /etc/cron.d/switch-backup
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
-# Local method: configs are saved to ./backups inside the repo
-0 2 * * * root cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py >> /opt/sw_bckup_linux/backups/cron.log 2>&1
+# Local method: configs are saved to ./backups inside the project directory
+0 2 * * * <USER> cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py >> backups/cron.log 2>&1
 
 # TFTP method with Samba share mounted at /mnt/tftp (comment the line above and uncomment below):
-# 0 2 * * * root cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /opt/sw_bckup_linux/backups/cron.log 2>&1
+# 0 2 * * * <USER> cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> backups/cron.log 2>&1

@@ -169,20 +169,23 @@ If the TFTP server is on another machine and you use `--method tftp --tftp-root 
 
 ## Cron Scheduler (Linux)
 
-Install [deploy/switch-backup.cron](deploy/switch-backup.cron) to `/etc/cron.d/switch-backup` (update the user and `/opt/sw_bckup_linux` path inside it to match your setup):
+Run directly from your cloned project directory (no `/opt` install needed).
+
+From inside the project directory, install [deploy/switch-backup.cron](deploy/switch-backup.cron) to `/etc/cron.d/switch-backup` with your current user and directory filled in automatically:
 
 ```bash
-sudo install -m 644 deploy/switch-backup.cron /etc/cron.d/switch-backup
+sudo sed "s|/path/to/sw_bckup_linux|$PWD|g; s|<USER>|$USER|g" deploy/switch-backup.cron | sudo tee /etc/cron.d/switch-backup >/dev/null
+sudo chmod 644 /etc/cron.d/switch-backup
 ```
 
-Or add a user crontab entry directly (`crontab -e`):
+Or add a user crontab entry directly (`crontab -e`), replacing `/path/to/sw_bckup_linux` with your project directory:
 
 ```cron
 # Local method (nightly at 02:00)
-0 2 * * * cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py >> /opt/sw_bckup_linux/backups/cron.log 2>&1
+0 2 * * * cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py >> backups/cron.log 2>&1
 
 # TFTP method with mounted share (nightly at 02:00)
-# 0 2 * * * cd /opt/sw_bckup_linux && /opt/sw_bckup_linux/venv/bin/python /opt/sw_bckup_linux/switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> /opt/sw_bckup_linux/backups/cron.log 2>&1
+# 0 2 * * * cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> backups/cron.log 2>&1
 ```
 
 Make sure all `CRED_<id>_PASSWORD` values are set in `.env`, as `cron` runs non-interactively.
