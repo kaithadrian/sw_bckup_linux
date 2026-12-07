@@ -68,6 +68,10 @@ from getpass import getpass
 from pathlib import Path
 
 import telnetlib3
+try:
+    import asyncssh
+except ImportError:
+    asyncssh = None
 from dotenv import find_dotenv, load_dotenv
 from rich.console import Console
 from rich.progress import (
@@ -100,7 +104,9 @@ PROFILES = {
     "c2960": Profile("terminal length 0", "copy running-config tftp://{server}/{file}", True),
     "sf350": Profile("terminal datadump", "copy running-config tftp://{server}/{file}", False),
     "hp": Profile("no page", "copy running-config tftp {server} {file}", False),
+    "mikrotik": Profile("", "", False),
 }
+DEFAULT_PORT = {"mikrotik": 22}
 
 # Everything below is matched against the last (unfinished) line of the switch output.
 USER_RE = re.compile(r"(user ?name|login|user)\s*:\s*$", re.I)
@@ -177,7 +183,7 @@ def load_inventory(path: str) -> list[Switch]:
                 sys.exit(f"{path} line {line_no}: unknown model '{model}' "
                          f"(use one of: {', '.join(PROFILES)})")
             try:
-                port = int((row.get("port") or "").strip() or 23)
+                port = int((row.get("port") or "").strip() or DEFAULT_PORT.get(model, 23))
             except ValueError:
                 sys.exit(f"{path} line {line_no}: port must be a number")
             sw = Switch(
@@ -419,12 +425,12 @@ async def wait_for_file(path: Path, timeout: float) -> bool:
 
 
 def prepare_tftp_folder(root: Path, folder_name: str) -> Path:
-    """Step 1: make sure <root>/<date> exists on the TFTP share (safe if it already does)."""
+    """Step 1: make sure <root>/<folder_name> exists on the TFTP share (safe if it already does)."""
     if not root.is_dir():
         raise OSError(f"{root} is not an accessible folder")
     folder = root / folder_name
     created = not folder.exists()
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     if created and os.name == "posix":
         try:  # give it the same access as the TFTP folder itself, so other users can still read it
             os.chmod(folder, root.stat().st_mode & 0o7777)
@@ -467,9 +473,111 @@ def file_into_dated_folder(root: Path, folder_name: str, filename: str) -> str:
     return f"moved to {folder_name} and verified ({size} bytes)"
 
 
+def copy_to_tftp_folder(src: Path, root: Path, folder_name: str) -> None:
+    """Copy a local file into <root>/<folder_name> atomically and verify its size."""
+    folder = prepare_tftp_folder(root, folder_name)
+    dest = folder / src.name
+    size = src.stat().st_size
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise SwitchError(f"could not copy {src.name} to {folder} ({e.strerror or e})") from None
+    if not dest.exists() or dest.stat().st_size != size:
+        raise SwitchError(f"verification failed: {dest} is missing or the wrong size")
+
+
+async def _ros_cmd(conn, cmd: str, timeout: float, transcript: list[str]) -> str:
+    res = await asyncio.wait_for(conn.run(cmd, check=False), timeout=timeout)
+    out = (res.stdout or "").replace("\r", "")
+    err = (res.stderr or "").replace("\r", "")
+    transcript.append(f"$ {cmd}\n{out}{err}\n")
+    if res.exit_status not in (0, None) and not out.strip():
+        raise SwitchError(f"command '{cmd}' failed: {err.strip() or res.exit_status}")
+    return out
+
+
+async def backup_mikrotik_once(sw: Switch, cred: Credential, args, outdir: Path, stamp: str,
+                               transcript: list[str]) -> tuple[str, str]:
+    """Back up a MikroTik RouterOS (v6 or v7) device over SSH + SFTP."""
+    if asyncssh is None:
+        raise SwitchError("asyncssh is not installed (run: pip install -r requirements.txt)")
+    try:
+        conn = await asyncio.wait_for(
+            asyncssh.connect(
+                sw.host, port=sw.port, username=cred.username, password=cred.password,
+                known_hosts=None,
+            ),
+            timeout=args.timeout,
+        )
+    except asyncssh.PermissionDenied:
+        raise LoginRejected("SSH login rejected") from None
+    except asyncio.TimeoutError:
+        raise SwitchError("could not connect (timed out)") from None
+    except (OSError, asyncssh.Error) as e:
+        raise SwitchError(f"could not connect: {e}") from None
+
+    async with conn:
+        ident = (await _ros_cmd(conn, ":put [/system identity get name]", args.timeout, transcript)).strip()
+        hostname = ident.splitlines()[-1].strip() if ident else sw.name
+        ver = (await _ros_cmd(conn, ":put [/system resource get version]", args.timeout, transcript)).strip()
+        major = ver[:1] if ver else ""
+
+        base = f"{safe_name(hostname)}-{sw.host}-{stamp}"
+        export_cmd = "/export show-sensitive" if major == "7" else "/export"
+        rsc = await _ros_cmd(conn, export_cmd, args.cmd_timeout, transcript)
+        if len(rsc.strip()) < 50 or re.match(r"^\s*(bad command|syntax error)", rsc, re.I):
+            raise SwitchError("RouterOS /export looked empty or invalid: " + " ".join(rsc.split())[:100])
+        rsc_path = outdir / f"{base}.rsc"
+        rsc_path.write_text(rsc.rstrip() + "\n", encoding="utf-8")
+
+        # Create binary .backup, download via SFTP, and remove from switch flash
+        await _ros_cmd(conn, f'/system backup save dont-encrypt=yes name="{base}"', args.cmd_timeout, transcript)
+        remote_name = ""
+        for _ in range(15):
+            found = (await _ros_cmd(
+                conn, f':put [/file get [find name~"{base}\\\\.backup"] name]', args.timeout, transcript
+            )).strip()
+            if found and not found.startswith("no such"):
+                remote_name = found.splitlines()[-1].strip()
+                break
+            await asyncio.sleep(1)
+        if not remote_name:
+            remote_name = f"{base}.backup"
+
+        backup_path = outdir / f"{base}.backup"
+        try:
+            async with conn.start_sftp_client() as sftp:
+                await asyncio.wait_for(sftp.get(remote_name, str(backup_path)), timeout=args.cmd_timeout)
+        except (asyncssh.Error, OSError, asyncio.TimeoutError) as e:
+            raise SwitchError(f"SFTP download of {remote_name} failed: {e}") from None
+        finally:
+            try:
+                await _ros_cmd(conn, f'/file remove [find name="{remote_name}"]', args.timeout, transcript)
+            except Exception:  # noqa: BLE001 - best effort cleanup on flash
+                pass
+
+        backup_size = backup_path.stat().st_size if backup_path.exists() else 0
+        if backup_size == 0:
+            raise SwitchError(f"downloaded {backup_path.name} is empty")
+
+    if args.method == "tftp" and args.tftp_root:
+        root = Path(args.tftp_root)
+        tftp_folder = outdir.relative_to(Path(args.output)).as_posix()
+        await asyncio.to_thread(copy_to_tftp_folder, rsc_path, root, tftp_folder)
+        await asyncio.to_thread(copy_to_tftp_folder, backup_path, root, tftp_folder)
+        return f"{base}.rsc + .backup", f"{len(rsc.splitlines())} lines, {backup_size} bytes, copied to {tftp_folder}"
+
+    return f"{base}.rsc + .backup", f"{len(rsc.splitlines())} lines, {backup_size} bytes"
+
+
 async def backup_once(sw: Switch, cred: Credential, args, outdir: Path, stamp: str,
                       transcript: list[str]) -> tuple[str, str]:
     """One full attempt on one switch. Returns (filename, message)."""
+    if sw.model == "mikrotik":
+        return await backup_mikrotik_once(sw, cred, args, outdir, stamp, transcript)
     profile = PROFILES[sw.model]
     try:
         reader, writer = await asyncio.wait_for(
@@ -520,7 +628,8 @@ async def backup_once(sw: Switch, cred: Credential, args, outdir: Path, stamp: s
         if not await wait_for_file(root / filename, args.tftp_wait):
             raise SwitchError(f"switch accepted the command but {filename} never appeared in {args.tftp_root}")
         # the share may be slow: keep the file work off the event loop
-        message = await asyncio.to_thread(file_into_dated_folder, root, outdir.name, filename)
+        tftp_folder = outdir.relative_to(Path(args.output)).as_posix()
+        message = await asyncio.to_thread(file_into_dated_folder, root, tftp_folder, filename)
         return filename, message
     return filename, "sent to TFTP server (not verified; use --tftp-root to verify)"
 
@@ -608,7 +717,8 @@ def warn_if_env_is_open(paths) -> None:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Back up switch running-configs over telnet (telnetlib3).")
-    p.add_argument("-i", "--inventory", default="inventory.csv", help="inventory CSV (default: inventory.csv)")
+    p.add_argument("-i", "--inventory", nargs="+", metavar="CSV",
+                   help="inventory CSV file(s) (default: inventories/*_inv.csv, inventory.csv, or *_inv.csv)")
     p.add_argument("-o", "--output", default="backups", help="base output folder (default: ./backups)")
     p.add_argument("-n", "--only", nargs="+", metavar="NAME_OR_IP", help="only back up these switches")
     p.add_argument("--list", action="store_true", help="show the switches that would be backed up, then exit")
@@ -659,6 +769,31 @@ async def run_all(switches, creds, cache, args, outdir, stamp) -> list[Result]:
     return results
 
 
+def location_name(path: Path) -> str:
+    """Derive a location subfolder name from an inventory file ('' for plain inventory.csv)."""
+    if path.name == "inventory.csv":
+        return ""
+    stem = path.stem
+    return stem[:-4] if stem.endswith("_inv") else stem
+
+
+def resolve_inventories(inv_args: list[str] | None) -> list[tuple[str, Path]]:
+    """Return [(location, path), ...] from -i args, inventories/*_inv.csv, inventory.csv, or *_inv.csv."""
+    if inv_args:
+        return [(location_name(Path(p)), Path(p)) for p in inv_args]
+    inv_dir = Path("inventories")
+    if inv_dir.is_dir():
+        found = sorted(inv_dir.glob("*_inv.csv"))
+        if found:
+            return [(location_name(p), p) for p in found]
+    if Path("inventory.csv").is_file():
+        return [("", Path("inventory.csv"))]
+    found = sorted(Path(".").glob("*_inv.csv"))
+    if found:
+        return [(location_name(p), p) for p in found]
+    sys.exit("No inventory file found (expected inventories/*_inv.csv, inventory.csv, or *_inv.csv, or pass -i).")
+
+
 def main() -> int:
     # Read .env from the current folder, then from the folder this script lives in
     env_files = [Path(find_dotenv(usecwd=True) or "."), Path(__file__).resolve().parent / ".env"]
@@ -668,23 +803,34 @@ def main() -> int:
         os.umask(0o077)  # backups hold secrets (SNMP communities, password hashes): owner-only
     args = parse_args()
 
-    switches = load_inventory(args.inventory)
+    inventories: list[tuple[str, Path, list[Switch]]] = []
+    for loc, inv_path in resolve_inventories(args.inventory):
+        inventories.append((loc, inv_path, load_inventory(str(inv_path))))
+
     if args.only:
         wanted = {w.lower() for w in args.only}
-        switches = [s for s in switches if s.name.lower() in wanted or s.host in wanted]
-        missing = wanted - {s.name.lower() for s in switches} - {s.host for s in switches}
+        all_switches = [s for _, _, sws in inventories for s in sws]
+        missing = wanted - {s.name.lower() for s in all_switches} - {s.host for s in all_switches}
         if missing:
             sys.exit(f"Not in inventory: {', '.join(sorted(missing))}")
-    if not switches:
+        inventories = [
+            (loc, p, [s for s in sws if s.name.lower() in wanted or s.host in wanted])
+            for loc, p, sws in inventories
+        ]
+        inventories = [(loc, p, sws) for loc, p, sws in inventories if sws]
+
+    if not any(sws for _, _, sws in inventories):
         sys.exit("No switches to back up.")
 
     if args.list:
-        table = Table(title=f"{len(switches)} switches")
-        for col in ("Name", "Host", "Port", "Model", "Credentials"):
-            table.add_column(col)
-        for s in switches:
-            table.add_row(s.name, s.host, str(s.port), s.model, " ".join(s.credentials) or "all")
-        console.print(table)
+        for loc, inv_path, switches in inventories:
+            label = f"{loc} ({inv_path.name})" if loc else inv_path.name
+            table = Table(title=f"{label}: {len(switches)} switches")
+            for col in ("Name", "Host", "Port", "Model", "Credentials"):
+                table.add_column(col)
+            for s in switches:
+                table.add_row(s.name, s.host, str(s.port), s.model, " ".join(s.credentials) or "all")
+            console.print(table)
         defined = defined_credential_ids()
         console.print("Credentials defined in .env: "
                       + (", ".join(f"{i}={os.environ[f'CRED_{i}_USER']}" for i in defined) or "none"))
@@ -693,12 +839,17 @@ def main() -> int:
     warn_if_env_is_open(env_files)
     Path(args.output).mkdir(parents=True, exist_ok=True)
     with single_instance(Path(args.output) / ".switch_backup.lock"):
-        return run_backup(args, switches)
+        exit_code = 0
+        for loc, inv_path, switches in inventories:
+            if run_backup(args, switches, loc, inv_path) != 0:
+                exit_code = 1
+        return exit_code
 
 
-def run_backup(args, switches: list[Switch]) -> int:
+def run_backup(args, switches: list[Switch], location: str = "", inv_path: Path | None = None) -> int:
     now = datetime.now()
-    outdir = Path(args.output) / now.strftime(FOLDER_FMT)
+    base_out = Path(args.output) / location if location else Path(args.output)
+    outdir = base_out / now.strftime(FOLDER_FMT)
     outdir.mkdir(parents=True, exist_ok=True)
     stamp = now.strftime(FILE_DATE_FMT)
 
@@ -706,56 +857,61 @@ def run_backup(args, switches: list[Switch]) -> int:
         if args.require_mount and not os.path.ismount(args.tftp_root):
             sys.exit(f"--require-mount: {args.tftp_root} is not a mounted filesystem. "
                      "Is the share mounted? (try: mount -a)")
+        tftp_folder = outdir.relative_to(Path(args.output)).as_posix()
         try:
-            folder = prepare_tftp_folder(Path(args.tftp_root), outdir.name)
+            folder = prepare_tftp_folder(Path(args.tftp_root), tftp_folder)
         except OSError as e:
             sys.exit(f"Cannot use --tftp-root: {e.strerror or e}. Check the path and that you can "
                      f"create folders in it.")
         console.print(f"Received files will be moved into [bold]{folder}[/]")
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.FileHandler(outdir / "backup.log", encoding="utf-8")],
-    )
+    handler = logging.FileHandler(outdir / "backup.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.setLevel(logging.INFO)
+    log.addHandler(handler)
+    try:
+        creds = load_credentials(switches, args.try_all)
+        cache_path = base_out / "credential_cache.json"
+        cache = load_cache(cache_path)
+        loc_label = f"[{location}] " if location else ""
+        console.print(f"{loc_label}Backing up [bold]{len(switches)}[/] switches to [bold]{outdir}[/] "
+                      f"({args.method}, {args.workers} at a time)")
 
-    creds = load_credentials(switches, args.try_all)
-    cache_path = Path(args.output) / "credential_cache.json"
-    cache = load_cache(cache_path)
-    console.print(f"Backing up [bold]{len(switches)}[/] switches to [bold]{outdir}[/] "
-                  f"({args.method}, {args.workers} at a time)")
+        results = asyncio.run(run_all(switches, creds, cache, args, outdir, stamp))
 
-    results = asyncio.run(run_all(switches, creds, cache, args, outdir, stamp))
+        # Remember which credential worked for each switch (ids only, never passwords)
+        updated = {**cache, **{r.switch.name: r.credential for r in results if r.ok}}
+        if updated != cache:
+            save_cache(cache_path, updated)
 
-    # Remember which credential worked for each switch (ids only, never passwords)
-    updated = {**cache, **{r.switch.name: r.credential for r in results if r.ok}}
-    if updated != cache:
-        save_cache(cache_path, updated)
+        order = {s.name: i for i, s in enumerate(switches)}
+        results.sort(key=lambda r: order[r.switch.name])
+        failed = [r for r in results if not r.ok]
+        with open(outdir / "summary.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["name", "host", "model", "ok", "credential", "file", "seconds", "message"])
+            for r in results:
+                w.writerow([r.switch.name, r.switch.host, r.switch.model, r.ok, r.credential,
+                            r.filename, f"{r.seconds:.1f}", r.message])
 
-    order = {s.name: i for i, s in enumerate(switches)}
-    results.sort(key=lambda r: order[r.switch.name])
-    failed = [r for r in results if not r.ok]
-    with open(outdir / "summary.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["name", "host", "model", "ok", "credential", "file", "seconds", "message"])
-        for r in results:
-            w.writerow([r.switch.name, r.switch.host, r.switch.model, r.ok, r.credential,
-                        r.filename, f"{r.seconds:.1f}", r.message])
-
-    console.print(f"\n[bold]Total:[/] {len(results)}   [green]OK:[/] {len(results) - len(failed)}   "
-                  f"[red]Failed:[/] {len(failed)}   (details: {outdir / 'summary.csv'})")
-    if failed:
-        table = Table(title="Failed switches")
-        for col in ("Name", "Host", "Reason"):
-            table.add_column(col)
-        for r in failed:
-            table.add_row(r.switch.name, r.switch.host, r.message)
-        console.print(table)
-        console.print(f"What each failed switch sent is in {outdir / 'failed_transcripts'}")
-        console.print("Retry just these with:  python switch_backup.py --only "
-                      + " ".join(r.switch.name for r in failed))
-        return 1
-    return 0
+        console.print(f"\n[bold]{loc_label}Total:[/] {len(results)}   [green]OK:[/] {len(results) - len(failed)}   "
+                      f"[red]Failed:[/] {len(failed)}   (details: {outdir / 'summary.csv'})")
+        if failed:
+            table = Table(title=f"{loc_label}Failed switches")
+            for col in ("Name", "Host", "Reason"):
+                table.add_column(col)
+            for r in failed:
+                table.add_row(r.switch.name, r.switch.host, r.message)
+            console.print(table)
+            console.print(f"What each failed switch sent is in {outdir / 'failed_transcripts'}")
+            inv_flag = f"-i {inv_path.as_posix()} " if (location and inv_path) else ""
+            console.print(f"Retry just these with:  python switch_backup.py {inv_flag}--only "
+                          + " ".join(r.switch.name for r in failed))
+            return 1
+        return 0
+    finally:
+        log.removeHandler(handler)
+        handler.close()
 
 
 if __name__ == "__main__":

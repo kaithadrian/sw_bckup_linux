@@ -1,6 +1,6 @@
 # Switch Backup (`switch_backup.py`)
 
-Concurrent Telnet-based configuration backup tool for Cisco 2960 (`c2960`), Cisco SF350 (`sf350`), and HP ProCurve (`hp`) network switches using `telnetlib3` (`asyncio`).
+Concurrent configuration backup tool for Cisco 2960 (`c2960`), Cisco SF350 (`sf350`), and HP ProCurve (`hp`) switches over Telnet (`telnetlib3`), and MikroTik RouterOS v6/v7 (`mikrotik`) devices over SSH/SFTP (`asyncssh`).
 
 > **Security note:** Telnet transmits usernames, passwords, and configurations in cleartext. Run this tool only on a trusted management network, and keep `.env` readable only by the owner (`chmod 600 .env` on Linux).
 
@@ -21,6 +21,7 @@ Concurrent Telnet-based configuration backup tool for Cisco 2960 (`c2960`), Cisc
   - `telnetlib3>=5.0`
   - `python-dotenv>=1.0`
   - `rich>=13`
+  - `asyncssh>=2.14`
 
 ## Installation
 
@@ -63,35 +64,41 @@ On Linux, restrict permissions on `.env`:
 chmod 600 .env
 ```
 
-### 2. Inventory (`inventory.csv`)
+### 2. Inventory (`inventories/*_inv.csv` or `inventory.csv`)
 
-Define switches in `inventory.csv` with the header `name,host,model,credentials,port`:
+Define switches in per-location CSV files under `inventories/` named `<location>_inv.csv` (for example `inventories/kmg_inv.csv`, `inventories/dc_inv.csv`, `inventories/veranza_inv.csv`) or a single `inventory.csv`, using the header `name,host,model,credentials,port`:
 
 ```csv
 name,host,model,credentials,port
-MDF1,172.16.1.201,c2960,2,
+MDF1,172.16.1.201,c2960,1,
 IDF 13.3,172.16.1.21,hp,3,
-PG Main Sw1,172.16.1.47,sf350,1 2,
+PG Main Sw1,172.16.1.47,sf350,2,
 ```
 
-- `name`: unique switch identifier (lines starting with `#` or blank names are skipped).
+- `name`: unique switch identifier within the file (lines starting with `#` or blank names are skipped).
 - `host`: IP address or hostname.
-- `model`: `c2960`, `sf350`, or `hp`.
+- `model`: `c2960`, `sf350`, `hp`, or `mikrotik` (supports RouterOS v6 & v7 over SSH/SFTP, saving both `.rsc` and `.backup` and cleaning the `.backup` off flash).
 - `credentials`: credential ID(s) to try in order (e.g. `3` or `1 2`); leave blank to try all defined credentials.
-- `port`: optional Telnet port (defaults to `23`).
+- `port`: optional port (defaults to `23` for Telnet models, `22` for `mikrotik`).
+
+When `-i` is omitted, the script automatically discovers all `inventories/*_inv.csv` files (or falls back to `inventory.csv` / `*_inv.csv` in the project root) and stores each location's backups in its own `<location>/` subfolder.
 
 ## Usage
 
 ### Linux / macOS
 
 ```bash
-# Back up all switches using the local method
+# Back up all locations (*_inv.csv) using the local method
 ./venv/bin/python switch_backup.py
+
+# Back up specific location inventory file(s)
+./venv/bin/python switch_backup.py -i inventories/kmg_inv.csv
+./venv/bin/python switch_backup.py -i inventories/kmg_inv.csv inventories/dc_inv.csv
 
 # Preview the switches and credentials that would be used
 ./venv/bin/python switch_backup.py --list
 
-# Back up specific switches (by name or IP)
+# Back up specific switches (by name or IP, across all inventories)
 ./venv/bin/python switch_backup.py --only MDF1 172.16.1.21
 
 # Back up via TFTP and verify files on a mounted share
@@ -101,13 +108,16 @@ PG Main Sw1,172.16.1.47,sf350,1 2,
 ### Windows (CMD)
 
 ```cmd
-:: Back up all switches using the local method
+:: Back up all locations (*_inv.csv) using the local method
 venv\Scripts\python switch_backup.py
+
+:: Back up specific location inventory file(s)
+venv\Scripts\python switch_backup.py -i inventories\kmg_inv.csv
 
 :: Preview the switches and credentials that would be used
 venv\Scripts\python switch_backup.py --list
 
-:: Back up specific switches (by name or IP)
+:: Back up specific switches (by name or IP, across all inventories)
 venv\Scripts\python switch_backup.py --only MDF1 172.16.1.21
 
 :: Back up via TFTP to a local folder
@@ -121,13 +131,13 @@ venv\Scripts\python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-i`, `--inventory` | `inventory.csv` | Path to inventory CSV |
+| `-i`, `--inventory` | `inventories/*_inv.csv` or `inventory.csv` | One or more inventory CSV files |
 | `-o`, `--output` | `backups` | Base output directory |
 | `-n`, `--only` | — | Only back up specified switch names or IPs |
 | `--list` | `false` | Show target switches and `.env` credentials, then exit |
 | `-m`, `--method` | `local` | Backup method: `local` or `tftp` |
 | `--tftp-server` | `TFTP_SERVER` or `192.168.36.85` | TFTP server IP passed to the switch |
-| `--tftp-root` | — | Local or mounted path to the TFTP root folder for filing into `<MMDDYYYY>` and verifying |
+| `--tftp-root` | — | Local or mounted path to the TFTP root folder for filing into `<location>/<MMDDYYYY>` (or `<MMDDYYYY>`) and verifying |
 | `--tftp-wait` | `20` | Seconds to wait for each TFTP file to appear and finish writing |
 | `--require-mount` | `false` | Fail if `--tftp-root` is not a mounted filesystem |
 | `-w`, `--workers` | `10` | Maximum concurrent switches |
@@ -140,15 +150,22 @@ venv\Scripts\python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-
 
 ## Output Structure
 
+With per-location inventories (`kmg_inv.csv`, `dc_inv.csv`), outputs are grouped by location (for plain `inventory.csv`, files are placed directly under `backups/<MMDDYYYY>/`):
+
 ```text
 backups/
-├── .switch_backup.lock          # POSIX single-instance lock
-├── credential_cache.json        # Last working credential ID per switch
-└── 10202026/                    # Run date (MMDDYYYY)
-    ├── MDF1-172.16.1.201-201026.config
-    ├── backup.log
-    ├── summary.csv
-    └── failed_transcripts/      # Created if any switch fails (or transcripts/ with --transcripts)
+├── .switch_backup.lock              # POSIX single-instance lock
+├── dc/
+│   ├── credential_cache.json        # Last working credential ID per switch
+│   └── 12052026/                    # Run date (MMDDYYYY)
+│       ├── IDF_12.1-172.16.1.49-051226.config
+│       ├── backup.log
+│       ├── summary.csv
+│       └── failed_transcripts/      # Created if any switch fails (or transcripts/ with --transcripts)
+└── kmg/
+    ├── credential_cache.json
+    └── 12052026/
+        └── ...
 ```
 
 The script exits with status `0` if all switches succeed, or `1` if any switch fails.

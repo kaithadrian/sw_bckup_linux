@@ -1,0 +1,6 @@
+name,host,model,credentials,port
+IDF V1,172.16.60.1,sf350,2,
+IDF V2,172.16.60.2,sf350,2,
+IDF V3,172.16.60.3,sf350,2,
+IDF V4,172.16.60.4,sf350,2,
+IDF V5,172.16.60.5,hp,3,
