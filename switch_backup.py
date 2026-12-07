@@ -23,7 +23,7 @@ Linux / Windows
   The same script runs on both (Python 3.9+). On Linux, give --tftp-root a normal path:
     - script runs on the TFTP server itself:   --tftp-root /srv/tftp
     - TFTP server is another machine:          mount its Samba share first (see deploy/README
-      in the reply), then  --tftp-root /mnt/tftp --require-mount
+      in the reply), then  --tftp-root /mnt/switch_backup --require-mount
   UNC paths (\\\\server\\share) are Windows-only. Under cron/systemd nothing can answer a
   password prompt, so put the credentials in .env. Backups are written owner-only (umask 077),
   and a second run is refused while one is already in progress.

@@ -9,5 +9,5 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 # Local method: configs are saved to ./backups inside the project directory
 0 2 * * * <USER> cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py >> backups/cron.log 2>&1
 
-# TFTP method with Samba share mounted at /mnt/tftp (comment the line above and uncomment below):
-# 0 2 * * * <USER> cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> backups/cron.log 2>&1
+# TFTP method with Samba share mounted at /mnt/switch_backup (comment the line above and uncomment below):
+# 0 2 * * * <USER> cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/switch_backup --require-mount >> backups/cron.log 2>&1

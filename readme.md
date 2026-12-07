@@ -102,7 +102,7 @@ When `-i` is omitted, the script automatically discovers all `inventories/*_inv.
 ./venv/bin/python switch_backup.py --only MDF1 172.16.1.21
 
 # Back up via TFTP and verify files on a mounted share
-./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount
+./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/switch_backup --require-mount
 ```
 
 ### Windows (CMD)
@@ -172,14 +172,14 @@ The script exits with status `0` if all switches succeed, or `1` if any switch f
 
 ## Mounting a Remote TFTP Share (Linux / LXC)
 
-If the TFTP server is on another machine and you use `--method tftp --tftp-root /mnt/tftp --require-mount`:
+If the TFTP server is on another machine and you use `--method tftp --tftp-root /mnt/switch_backup --require-mount`:
 
 1. If running inside an LXC container, ensure the container is **privileged**.
 2. Install `cifs-utils`.
 3. Add a mount entry to `/etc/fstab`:
 
 ```fstab
-//<IP>/network_device/tftp  /mnt/tftp  cifs  username=xxx,password=xxx,dir_mode=0770,file_mode=0660,vers=3.0,_netdev,nofail  0 0
+//<IP>/network_device/switch_backup  /mnt/switch_backup  cifs  username=xxx,password=xxx,dir_mode=0770,file_mode=0660,vers=3.0,_netdev,nofail  0 0
 ```
 
 *(If running cron as a non-root user, add `uid=<user>,gid=<user>` to the options.)*
@@ -202,7 +202,7 @@ Or add a user crontab entry directly (`crontab -e`), replacing `/path/to/sw_bcku
 0 2 * * * cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py >> backups/cron.log 2>&1
 
 # TFTP method with mounted share (nightly at 02:00)
-# 0 2 * * * cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/tftp --require-mount >> backups/cron.log 2>&1
+# 0 2 * * * cd /path/to/sw_bckup_linux && mkdir -p backups && ./venv/bin/python switch_backup.py -m tftp --tftp-server 192.168.36.85 --tftp-root /mnt/switch_backup --require-mount >> backups/cron.log 2>&1
 ```
 
 Make sure all `CRED_<id>_PASSWORD` values are set in `.env`, as `cron` runs non-interactively.
