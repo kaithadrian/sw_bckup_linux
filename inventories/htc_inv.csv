@@ -1,0 +1,6 @@
+name,host,model,credentials,port
+Old HTC MDF1,172.16.91.244,mikrotik,4,
+RG Office Switch,172.16.91.252,hp,3,
+CRS Switch,172.16.91.243,hp,3,
+Leasing Switch,172.16.91.241,hp,3,
+ESG Switch,172.16.91.245,hp,3,
