@@ -1,6 +1,6 @@
 name,host,model,credentials,port
-JCC_MDF1,172.16.81.201,mikrotik,4,
-JCC_MDF2,172.16.81.202,mikrotik,4,
+JCC_MDF1,172.16.81.201,mikrotik,4 2,
+JCC_MDF2,172.16.81.202,mikrotik,4 2,
 Unit1-SW1,172.16.81.11,hp,3,
 Unit1-SW2,172.16.81.12,hp,3,
 Unit1-SW3,172.16.81.13,hp,3,
